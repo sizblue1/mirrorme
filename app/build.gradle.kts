@@ -13,8 +13,8 @@ android {
         applicationId = "dev.mirrorme"
         minSdk = 28
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.4"
     }
 
     // 빌드할 때마다 같은 키로 서명해야 업데이트를 덮어 설치할 수 있다 (개인용 디버그 키)

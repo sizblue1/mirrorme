@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import dev.mirrorme.Prefs
+import dev.mirrorme.analysis.Guess
 import dev.mirrorme.analysis.Repo
 import dev.mirrorme.analysis.TimelineItem
 import dev.mirrorme.data.Place
@@ -89,6 +90,26 @@ private fun dayName(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.SHORT, 
 internal fun shortDate(d: LocalDate): String {
     val base = "${d.monthValue}월 ${d.dayOfMonth}일(${dayName(d)})"
     return if (d.year == LocalDate.now().year) base else "${d.year}년 $base"
+}
+
+/** 사용자가 이름을 붙이지 않고 "장소 N"으로 남아 있는 곳. */
+internal fun isAutoName(p: Place) = !p.userNamed && p.name.startsWith("장소 ")
+
+/** 화면에 보여 줄 이름: 직접 붙인 이름 > 지도 서비스 추정 이름 > "장소 N". */
+internal fun titleFor(p: Place, g: List<Guess>?): String =
+    if (isAutoName(p) && !g.isNullOrEmpty()) g.first().name else p.name
+
+internal fun isGuessed(p: Place, g: List<Guess>?) = isAutoName(p) && !g.isNullOrEmpty()
+
+internal fun guessLine(g: Guess) = "${g.category} · ${g.distanceM}m · ${g.source}"
+
+@Composable
+internal fun SmallBadge(text: String, color: Color) {
+    Text(
+        text,
+        fontSize = 10.sp, color = color, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.background(color.copy(alpha = 0.14f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+    )
 }
 
 // 달력(DatePicker)은 UTC 자정 기준 밀리초를 쓴다
@@ -149,6 +170,7 @@ fun TodayScreen(
     var picking by remember { mutableStateOf(false) }
     var firstDate by remember { mutableStateOf<LocalDate?>(null) }
     val addr = remember { mutableStateMapOf<Long, String>() }
+    val guesses = remember { mutableStateMapOf<Long, List<Guess>>() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
     LaunchedEffect(refresh) { firstDate = repo.firstRecordDate() }
     LaunchedEffect(date, refresh, resumeTick) { data = repo.day(date) }
@@ -158,10 +180,8 @@ fun TodayScreen(
     val order = remember(d) {
         d?.summary?.items?.filterIsInstance<TimelineItem.AtPlace>()?.map { it.placeId }?.distinct().orEmpty()
     }
-    val pins = remember(d) {
-        order.mapIndexedNotNull { i, id ->
-            d?.places?.get(id)?.let { MapPin(id, it.lat, it.lng, it.name, "${i + 1}", placeColor(id).toArgb()) }
-        }
+    val pins = order.mapIndexedNotNull { i, id ->
+        d?.places?.get(id)?.let { MapPin(id, it.lat, it.lng, titleFor(it, guesses[id]), "${i + 1}", placeColor(id).toArgb()) }
     }
     val route = remember(d) { d?.route?.map { GeoPoint(it.lat, it.lng) }.orEmpty() }
     LaunchedEffect(d) {
@@ -171,6 +191,19 @@ fun TodayScreen(
             if (addr.containsKey(id)) continue
             val p = d.places[id] ?: continue
             addr[id] = repo.address(p) ?: ""
+        }
+    }
+    // "장소 N"으로 남은 곳은 지도 서비스로 실제 이름을 추정한다
+    LaunchedEffect(d) {
+        if (d == null) return@LaunchedEffect
+        val night = d.date.atTime(3, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val overnightIds = d.summary.items.filterIsInstance<TimelineItem.AtPlace>()
+            .filter { night in it.start..it.end }.map { it.placeId }.toSet()
+        for (id in order) {
+            if (guesses.containsKey(id)) continue
+            val p = d.places[id] ?: continue
+            if (!isAutoName(p)) continue
+            guesses[id] = repo.guesses(p, id in overnightIds)
         }
     }
 
@@ -214,7 +247,7 @@ fun TodayScreen(
                 }
             }
         }
-        TodayBody(repo, context, d, order, pins, route, focus, addr, onFocus = { focus = it }, onOpenSettings = onOpenSettings,
+        TodayBody(repo, context, d, order, pins, route, focus, addr, guesses, onFocus = { focus = it }, onOpenSettings = onOpenSettings,
             modifier = Modifier.weight(1f))
     }
 }
@@ -229,6 +262,7 @@ private fun TodayBody(
     route: List<GeoPoint>,
     focus: MapPin?,
     addr: Map<Long, String>,
+    guesses: Map<Long, List<Guess>>,
     onFocus: (MapPin?) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier,
@@ -279,7 +313,18 @@ private fun TodayBody(
                         Text(hm(item.start), Modifier.width(52.dp), fontWeight = FontWeight.Medium)
                         NumberDot("$n", placeColor(item.placeId))
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                            Text(p?.name ?: "알 수 없는 곳", fontWeight = FontWeight.SemiBold)
+                            val g = guesses[item.placeId]
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(p?.let { titleFor(it, g) } ?: "알 수 없는 곳", fontWeight = FontWeight.SemiBold)
+                                if (p != null && isGuessed(p, g)) {
+                                    Spacer(Modifier.width(6.dp))
+                                    SmallBadge("추정", MaterialTheme.colorScheme.secondary)
+                                }
+                            }
+                            if (p != null && isGuessed(p, g)) {
+                                Text("${p.name} · ${guessLine(g!!.first())}", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                             addr[item.placeId]?.takeIf { it.isNotEmpty() }?.let {
                                 Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                             }
@@ -318,11 +363,7 @@ private enum class PlaceFilter(val label: String) { SPECIAL("특별한 곳"), FR
 @Composable
 private fun KindBadge(kind: Repo.PlaceKind) {
     val c = if (kind == Repo.PlaceKind.SPECIAL) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
-    Text(
-        kind.label,
-        fontSize = 10.sp, color = c, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.background(c.copy(alpha = 0.14f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
-    )
+    SmallBadge(kind.label, c)
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -339,22 +380,36 @@ fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenDate: (Loca
     var filter by rememberSaveable { mutableStateOf(PlaceFilter.SPECIAL) }
     val addr = remember { mutableStateMapOf<Long, String>() }
     LaunchedEffect(refresh, reload) { stats = repo.placeStats() }
+    val guesses = remember { mutableStateMapOf<Long, List<Guess>>() }
     LaunchedEffect(stats) {
         stats?.forEach { s -> if (!addr.containsKey(s.place.id)) addr[s.place.id] = repo.address(s.place) ?: "" }
+    }
+    // 특별한 곳부터 지도 서비스로 실제 이름 후보를 찾는다 (한 곳씩 차례로)
+    LaunchedEffect(stats) {
+        val list = stats ?: return@LaunchedEffect
+        val ordered = list.sortedBy { if (it.kind == Repo.PlaceKind.SPECIAL) 0 else 1 }
+        for (s in ordered) {
+            if (guesses.containsKey(s.place.id)) continue
+            guesses[s.place.id] = repo.guesses(s.place, s.overnight)
+        }
     }
 
     val all = stats.orEmpty()
     val q = query.trim()
     // 검색어가 있으면 종류와 상관없이 모든 장소에서 찾는다
     val shown = if (q.isNotEmpty()) {
-        all.filter { it.place.name.contains(q, ignoreCase = true) || (addr[it.place.id] ?: "").contains(q, ignoreCase = true) }
+        all.filter { s ->
+            s.place.name.contains(q, ignoreCase = true) ||
+                (addr[s.place.id] ?: "").contains(q, ignoreCase = true) ||
+                guesses[s.place.id].orEmpty().any { it.name.contains(q, ignoreCase = true) || it.category.contains(q, ignoreCase = true) }
+        }
     } else when (filter) {
         PlaceFilter.SPECIAL -> all.filter { it.kind == Repo.PlaceKind.SPECIAL }
         PlaceFilter.FREQUENT -> all.filter { it.kind != Repo.PlaceKind.SPECIAL }
         PlaceFilter.ALL -> all
     }
     val pins = shown.mapIndexed { i, s ->
-        MapPin(s.place.id, s.place.lat, s.place.lng, s.place.name, "${i + 1}", placeColor(s.place.id).toArgb())
+        MapPin(s.place.id, s.place.lat, s.place.lng, titleFor(s.place, guesses[s.place.id]), "${i + 1}", placeColor(s.place.id).toArgb())
     }
 
     Column(modifier.fillMaxSize()) {
@@ -366,7 +421,7 @@ fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenDate: (Loca
                 onValueChange = { query = it.take(30) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
-                placeholder = { Text("이름이나 주소로 검색 (예: 태안, 카페)") },
+                placeholder = { Text("이름·주소·종류로 검색 (예: 태안, 카페, 해수욕장)") },
                 leadingIcon = { Icon(Icons.Filled.Search, null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "검색어 지우기") }
@@ -420,10 +475,19 @@ fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenDate: (Loca
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         NumberDot("${i + 1}", placeColor(p.id))
                         Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            val g = guesses[p.id]
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(p.name, fontWeight = FontWeight.SemiBold)
+                                Text(titleFor(p, g), fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.width(6.dp))
                                 KindBadge(s.kind)
+                                if (isGuessed(p, g)) {
+                                    Spacer(Modifier.width(4.dp))
+                                    SmallBadge("추정", MaterialTheme.colorScheme.tertiary)
+                                }
+                            }
+                            if (isGuessed(p, g)) {
+                                Text("${p.name} · ${guessLine(g!!.first())}", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             val a = addr[p.id]
                             Text(
@@ -444,6 +508,11 @@ fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenDate: (Loca
                     }
                     if (open) {
                         Column(Modifier.padding(start = 34.dp, top = 8.dp)) {
+                            GuessCandidates(
+                                guesses = guesses[p.id],
+                                onUse = { g -> scope.launch { repo.renamePlace(p, g.name); reload++ } },
+                                onOpen = { url -> runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } },
+                            )
                             Text("방문한 날 (누르면 그날 동선으로 이동)", style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -489,5 +558,40 @@ fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenDate: (Loca
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("취소") } },
         )
+    }
+}
+
+/** 장소를 펼쳤을 때 보이는 "근처 장소 후보" 목록. 하나를 골라 이름으로 저장할 수 있다. */
+@Composable
+private fun GuessCandidates(guesses: List<Guess>?, onUse: (Guess) -> Unit, onOpen: (String) -> Unit) {
+    Text("이 근처 장소 후보 (지도 서비스 기준)", style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant)
+    when {
+        guesses == null -> Text("찾는 중…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+        guesses.isEmpty() -> Text("근처에서 이름 있는 장소를 찾지 못했어요. 설정에서 카카오 키를 넣으면 더 잘 찾아요.",
+            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 4.dp))
+        else -> {
+            guesses.forEachIndexed { i, g ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        Modifier.weight(1f).let { m -> g.url?.let { u -> m.clickable { onOpen(u) } } ?: m },
+                    ) {
+                        Text(
+                            (if (i == 0) "1순위 · " else "") + g.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                        Text("${g.category} · ${g.distanceM}m" + if (g.url != null) " · 눌러서 지도에서 보기" else "",
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = { onUse(g) }) { Text("이 이름 쓰기") }
+                }
+            }
+            Text(
+                if (guesses.first().source == "카카오맵") "장소 정보: 카카오맵" else "장소 정보: © OpenStreetMap 기여자",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp),
+            )
+        }
     }
 }

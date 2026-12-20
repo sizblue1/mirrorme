@@ -314,9 +314,12 @@ fun SettingsScreen(repo: Repo, modifier: Modifier) {
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp))
             }
         }
+        item { GuessSettings() }
         item {
             SectionTitle("개인정보")
-            Text("모든 기록은 이 폰 안에만 저장되고 앱을 지우면 함께 사라져요. 지도를 볼 때만 화면에 보이는 지역의 지도 이미지(OpenStreetMap)와 장소 주소(안드로이드 주소 변환)를 인터넷에서 받아와요.",
+            Text("모든 기록은 이 폰 안에만 저장되고 앱을 지우면 함께 사라져요. 인터넷을 쓰는 건 세 가지뿐이에요. " +
+                "지도 이미지(OpenStreetMap), 장소 주소(안드로이드 주소 변환), 그리고 장소 이름 추정을 켰다면 " +
+                "머문 장소의 좌표를 카카오맵이나 OpenStreetMap에 보내 근처 장소를 물어봐요. 동선 전체나 앱 사용 기록은 보내지 않아요.",
                 style = MaterialTheme.typography.bodySmall)
             OutlinedButton(onClick = { confirmDelete = true }, modifier = Modifier.padding(top = 12.dp, bottom = 32.dp)) {
                 Text("모든 기록 지우기")

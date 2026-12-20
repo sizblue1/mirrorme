@@ -98,7 +98,26 @@ class Repo(private val context: Context) {
         val lastVisit: Long,
         val kind: PlaceKind,
         val fromHomeKm: Double?,
+        val overnight: Boolean, // 새벽 3시에 그곳에 있었던 적이 있음 (숙소 추정에 사용)
     )
+
+    private fun coversNight(s: Stay): Boolean {
+        var d = s.start.toLocalDate(zone)
+        val last = s.end.toLocalDate(zone)
+        while (!d.isAfter(last)) {
+            val t = d.atTime(3, 0).atZone(zone).toInstant().toEpochMilli()
+            if (t in s.start..s.end) return true
+            d = d.plusDays(1)
+        }
+        return false
+    }
+
+    /** 지도 서비스(카카오맵 또는 OpenStreetMap)로 이 장소가 실제로 어디인지 후보를 찾는다. */
+    suspend fun guesses(p: Place, overnight: Boolean): List<Guess> =
+        PlaceGuesser.guesses(context, p.lat, p.lng, overnight)
+
+    fun cachedGuesses(p: Place, overnight: Boolean): List<Guess>? =
+        PlaceGuesser.cached(context, p.lat, p.lng, overnight)
 
     /**
      * 기록 전체에서 장소마다 몇 날 갔는지 센다.
@@ -129,6 +148,7 @@ class Repo(private val context: Context) {
                 lastVisit = list.maxOf { it.end },
                 kind = kind,
                 fromHomeKm = home?.let { distanceM(it.lat, it.lng, p.lat, p.lng) / 1000.0 },
+                overnight = list.any { coversNight(it) },
             )
         }.sortedByDescending { it.lastVisit }
     }
