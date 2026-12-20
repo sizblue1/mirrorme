@@ -54,6 +54,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -177,8 +178,9 @@ fun TodayScreen(
         DatePick(date, firstDate, onPick = onDateChange, onDismiss = { picking = false })
     }
 
-    LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        item {
+    // 날짜 줄은 목록 밖에 고정해서, 지도나 목록이 그 위를 덮지 못하게 한다
+    Column(modifier.fillMaxSize()) {
+        Column(Modifier.padding(horizontal = 20.dp)) {
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { onDateChange(date.minusDays(1)) }) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "전날")
@@ -212,6 +214,26 @@ fun TodayScreen(
                 }
             }
         }
+        TodayBody(repo, context, d, order, pins, route, focus, addr, onFocus = { focus = it }, onOpenSettings = onOpenSettings,
+            modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun TodayBody(
+    repo: Repo,
+    context: android.content.Context,
+    d: Repo.TodayData?,
+    order: List<Long>,
+    pins: List<MapPin>,
+    route: List<GeoPoint>,
+    focus: MapPin?,
+    addr: Map<Long, String>,
+    onFocus: (MapPin?) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier,
+) {
+    LazyColumn(modifier.fillMaxWidth().clipToBounds().padding(horizontal = 20.dp)) {
         if (!hasAllPermissions(context) || !Prefs.trackingOn(context)) {
             item {
                 Card(Modifier.fillMaxWidth().padding(top = 12.dp).clickable { onOpenSettings() }) {
@@ -251,7 +273,7 @@ fun TodayScreen(
                     val n = order.indexOf(item.placeId) + 1
                     Row(
                         Modifier.fillMaxWidth()
-                            .clickable { focus = pins.firstOrNull { it.id == item.placeId } }
+                            .clickable { onFocus(pins.firstOrNull { it.id == item.placeId }) }
                             .padding(vertical = 6.dp),
                     ) {
                         Text(hm(item.start), Modifier.width(52.dp), fontWeight = FontWeight.Medium)

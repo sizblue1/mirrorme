@@ -15,7 +15,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import android.view.ViewOutlineProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
@@ -54,6 +56,9 @@ fun PlaceMap(pins: List<MapPin>, route: List<GeoPoint>, focus: MapPin?, modifier
             isTilesScaledToDpi = true
             minZoomLevel = 5.0
             maxZoomLevel = 19.0
+            // 지도가 자기 영역 밖(날짜 줄 등)까지 그리지 않도록 테두리에서 자른다
+            outlineProvider = ViewOutlineProvider.BOUNDS
+            clipToOutline = true
             setOnTouchListener { v, _ ->
                 v.parent?.requestDisallowInterceptTouchEvent(true)
                 false
@@ -108,7 +113,7 @@ fun PlaceMap(pins: List<MapPin>, route: List<GeoPoint>, focus: MapPin?, modifier
         markers[f.id]?.showInfoWindow()
     }
 
-    AndroidView(factory = { mapView }, modifier = modifier)
+    AndroidView(factory = { mapView }, modifier = modifier.clipToBounds())
 }
 
 private fun fitTo(map: MapView, points: List<GeoPoint>) {
