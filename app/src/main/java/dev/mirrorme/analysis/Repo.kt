@@ -21,6 +21,7 @@ class Repo(private val context: Context) {
     companion object {
         const val PLACE_RADIUS_M = 150.0
         const val ROUTINE_DAYS = 28L
+        const val FREQUENT_DAYS = 4
     }
 
     /** 머문 곳을 계산하고 가까운 장소에 붙인다. 처음 보는 곳이면 새 장소를 만든다. */
@@ -80,6 +81,57 @@ class Repo(private val context: Context) {
     }
 
     suspend fun places(): List<Place> = withContext(Dispatchers.IO) { dao.places() }
+
+    /** 기록이 시작된 날 (달력에서 고를 수 있는 첫날). */
+    suspend fun firstRecordDate(): LocalDate? = withContext(Dispatchers.IO) {
+        dao.firstPointTime()?.toLocalDate(zone)
+    }
+
+    enum class PlaceKind(val label: String) {
+        HOME("집"), WORK("회사·학교"), FREQUENT("자주 가는 곳"), SPECIAL("특별한 곳"),
+    }
+
+    data class PlaceStat(
+        val place: Place,
+        val days: List<LocalDate>, // 최근에 간 날이 앞
+        val totalMs: Long,
+        val lastVisit: Long,
+        val kind: PlaceKind,
+        val fromHomeKm: Double?,
+    )
+
+    /**
+     * 기록 전체에서 장소마다 몇 날 갔는지 센다.
+     * 집·회사가 아니고 방문한 날이 3일 이하면 "특별한 곳"(여행, 한 번 가 본 식당 등)으로 본다.
+     */
+    suspend fun placeStats(): List<PlaceStat> = withContext(Dispatchers.IO) {
+        val first = dao.firstPointTime() ?: return@withContext emptyList()
+        val (stays, places) = staysWithPlaces(first, System.currentTimeMillis())
+        val r = RoutineAnalyzer.analyze(stays, emptyList(), emptyList(), first.toLocalDate(zone), LocalDate.now(zone), zone)
+        val home = places.firstOrNull { it.id == r.homeId }
+
+        stays.groupBy { it.placeId }.mapNotNull { (pid, list) ->
+            val p = places.firstOrNull { it.id == pid } ?: return@mapNotNull null
+            val days = list.flatMap { s ->
+                val end = s.end.toLocalDate(zone)
+                generateSequence(s.start.toLocalDate(zone)) { it.plusDays(1) }.takeWhile { !it.isAfter(end) }.toList()
+            }.distinct().sortedDescending()
+            val kind = when {
+                pid == r.homeId -> PlaceKind.HOME
+                pid == r.workId -> PlaceKind.WORK
+                days.size >= FREQUENT_DAYS -> PlaceKind.FREQUENT
+                else -> PlaceKind.SPECIAL
+            }
+            PlaceStat(
+                place = p,
+                days = days,
+                totalMs = list.sumOf { it.end - it.start },
+                lastVisit = list.maxOf { it.end },
+                kind = kind,
+                fromHomeKm = home?.let { distanceM(it.lat, it.lng, p.lat, p.lng) / 1000.0 },
+            )
+        }.sortedByDescending { it.lastVisit }
+    }
 
     suspend fun renamePlace(p: Place, name: String) = withContext(Dispatchers.IO) {
         dao.updatePlace(p.copy(name = name.trim(), userNamed = true))

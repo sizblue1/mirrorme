@@ -22,6 +22,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import dev.mirrorme.analysis.Repo
+import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +60,8 @@ private fun MirrorRoot() {
     val repo = remember { Repo(context.applicationContext) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
+    // 오늘 탭에서 보고 있는 날짜. 장소 탭에서 방문한 날을 누르면 여기로 넘어온다.
+    var date by rememberSaveable { mutableStateOf(LocalDate.now()) }
 
     Scaffold(
         bottomBar = {
@@ -85,9 +89,12 @@ private fun MirrorRoot() {
     ) { pad ->
         val m = Modifier.padding(pad)
         when (Tab.entries[tab]) {
-            Tab.Today -> TodayScreen(repo, refresh, m, onOpenSettings = { tab = Tab.Settings.ordinal })
+            Tab.Today -> TodayScreen(
+                repo, refresh, date, onDateChange = { date = it }, modifier = m,
+                onOpenSettings = { tab = Tab.Settings.ordinal },
+            )
             Tab.Routine -> RoutineScreen(repo, refresh, m)
-            Tab.Places -> PlacesScreen(repo, refresh, m)
+            Tab.Places -> PlacesScreen(repo, refresh, m, onOpenDate = { date = it; tab = Tab.Today.ordinal })
             Tab.Settings -> SettingsScreen(repo, m)
         }
     }

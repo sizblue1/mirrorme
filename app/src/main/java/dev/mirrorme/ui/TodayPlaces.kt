@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,21 +16,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +50,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +68,10 @@ import dev.mirrorme.analysis.TimelineItem
 import dev.mirrorme.data.Place
 import kotlinx.coroutines.launch
 import org.osmdroid.util.GeoPoint
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -65,20 +82,77 @@ internal fun NumberDot(label: String, color: Color) {
     }
 }
 
+private fun dayName(d: LocalDate) = d.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)
+
+/** "12월 7일(토)", 올해가 아니면 앞에 연도. */
+internal fun shortDate(d: LocalDate): String {
+    val base = "${d.monthValue}월 ${d.dayOfMonth}일(${dayName(d)})"
+    return if (d.year == LocalDate.now().year) base else "${d.year}년 $base"
+}
+
+// 달력(DatePicker)은 UTC 자정 기준 밀리초를 쓴다
+private fun LocalDate.toUtcMs() = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+private fun Long.utcToDate(): LocalDate = Instant.ofEpochMilli(this).atZone(ZoneOffset.UTC).toLocalDate()
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DatePick(current: LocalDate, first: LocalDate?, onPick: (LocalDate) -> Unit, onDismiss: () -> Unit) {
+    val today = LocalDate.now()
+    val minMs = first?.toUtcMs() ?: Long.MIN_VALUE
+    val maxMs = today.toUtcMs()
+    val state = rememberDatePickerState(
+        initialSelectedDateMillis = current.toUtcMs(),
+        yearRange = (first?.year ?: (today.year - 1))..today.year,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis in minMs..maxMs
+        },
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = {
+                state.selectedDateMillis?.let { onPick(it.utcToDate()) }
+                onDismiss()
+            }) { Text("이 날 보기") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    ) {
+        DatePicker(
+            state = state,
+            title = {
+                Text(
+                    if (first != null) "${shortDate(first)}부터 기록이 있어요" else "날짜 고르기",
+                    Modifier.padding(start = 24.dp, end = 12.dp, top = 16.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            },
+        )
+    }
+}
+
 // ───────────────────────── 오늘 ─────────────────────────
 
 @Composable
-fun TodayScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenSettings: () -> Unit) {
+fun TodayScreen(
+    repo: Repo,
+    refresh: Int,
+    date: LocalDate,
+    onDateChange: (LocalDate) -> Unit,
+    modifier: Modifier,
+    onOpenSettings: () -> Unit,
+) {
     val context = LocalContext.current
-    var date by remember { mutableStateOf(LocalDate.now()) }
     var data by remember { mutableStateOf<Repo.TodayData?>(null) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var focus by remember { mutableStateOf<MapPin?>(null) }
+    var picking by remember { mutableStateOf(false) }
+    var firstDate by remember { mutableStateOf<LocalDate?>(null) }
     val addr = remember { mutableStateMapOf<Long, String>() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeTick++ }
+    LaunchedEffect(refresh) { firstDate = repo.firstRecordDate() }
     LaunchedEffect(date, refresh, resumeTick) { data = repo.day(date) }
 
-    val d = data
+    val d = data?.takeIf { it.date == date }
     // 그날 처음 들른 순서대로 번호를 붙인다 (같은 곳을 다시 가면 같은 번호)
     val order = remember(d) {
         d?.summary?.items?.filterIsInstance<TimelineItem.AtPlace>()?.map { it.placeId }?.distinct().orEmpty()
@@ -99,17 +173,42 @@ fun TodayScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenSettings: ()
         }
     }
 
+    if (picking) {
+        DatePick(date, firstDate, onPick = onDateChange, onDismiss = { picking = false })
+    }
+
     LazyColumn(modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         item {
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { date = date.minusDays(1) }) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "전날") }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("${date.monthValue}월 ${date.dayOfMonth}일 ${date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.KOREAN)}",
-                        style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (date == LocalDate.now()) Text("오늘", color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                IconButton(onClick = { onDateChange(date.minusDays(1)) }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "전날")
                 }
-                IconButton(onClick = { date = date.plusDays(1) }, enabled = date < LocalDate.now()) {
+                Column(
+                    Modifier.weight(1f).clickable { picking = true }.padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${date.monthValue}월 ${date.dayOfMonth}일 ${date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.KOREAN)}",
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                        )
+                        Icon(
+                            Icons.Filled.DateRange, "날짜 고르기",
+                            Modifier.padding(start = 6.dp).size(20.dp), tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        if (date == LocalDate.now()) "오늘 · 눌러서 날짜 고르기" else "${date.year}년 · 눌러서 날짜 고르기",
+                        color = MaterialTheme.colorScheme.primary, fontSize = 12.sp,
+                    )
+                }
+                IconButton(onClick = { onDateChange(date.plusDays(1)) }, enabled = date < LocalDate.now()) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "다음 날")
+                }
+            }
+            if (date != LocalDate.now()) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TextButton(onClick = { onDateChange(LocalDate.now()) }) { Text("오늘로 돌아가기") }
                 }
             }
         }
@@ -129,7 +228,7 @@ fun TodayScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenSettings: ()
         }
         val s = d.summary
         item {
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Stat(dur(s.screenTimeMs), "화면 사용", Modifier.weight(1f))
                 Stat("${s.screenOnCount}회", "화면 켬", Modifier.weight(1f))
                 Stat(hm(s.firstOn), "첫 사용", Modifier.weight(1f))
@@ -144,7 +243,7 @@ fun TodayScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenSettings: ()
             }
         }
         item { SectionTitle("동선") }
-        if (s.items.isEmpty()) item { Hint("이 날은 아직 머문 곳이 기록되지 않았어요. 한 곳에 10분 이상 있으면 여기에 나타나요.") }
+        if (s.items.isEmpty()) item { Hint("이 날은 머문 곳이 기록되지 않았어요. 한 곳에 10분 이상 있으면 여기에 나타나요.") }
         items(s.items) { item ->
             when (item) {
                 is TimelineItem.AtPlace -> {
@@ -192,61 +291,156 @@ fun TodayScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenSettings: ()
 
 // ───────────────────────── 장소 ─────────────────────────
 
+private enum class PlaceFilter(val label: String) { SPECIAL("특별한 곳"), FREQUENT("자주 가는 곳"), ALL("전체") }
+
 @Composable
-fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier) {
+private fun KindBadge(kind: Repo.PlaceKind) {
+    val c = if (kind == Repo.PlaceKind.SPECIAL) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        kind.label,
+        fontSize = 10.sp, color = c, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.background(c.copy(alpha = 0.14f), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun PlacesScreen(repo: Repo, refresh: Int, modifier: Modifier, onOpenDate: (LocalDate) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var places by remember { mutableStateOf<List<Place>>(emptyList()) }
+    var stats by remember { mutableStateOf<List<Repo.PlaceStat>?>(null) }
     var editing by remember { mutableStateOf<Place?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var focus by remember { mutableStateOf<MapPin?>(null) }
+    var expanded by remember { mutableStateOf<Long?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(PlaceFilter.SPECIAL) }
     val addr = remember { mutableStateMapOf<Long, String>() }
-    LaunchedEffect(refresh, reload) { places = repo.places() }
-    LaunchedEffect(places) {
-        for (p in places) if (!addr.containsKey(p.id)) addr[p.id] = repo.address(p) ?: ""
+    LaunchedEffect(refresh, reload) { stats = repo.placeStats() }
+    LaunchedEffect(stats) {
+        stats?.forEach { s -> if (!addr.containsKey(s.place.id)) addr[s.place.id] = repo.address(s.place) ?: "" }
     }
-    val pins = remember(places) {
-        places.mapIndexed { i, p -> MapPin(p.id, p.lat, p.lng, p.name, "${i + 1}", placeColor(p.id).toArgb()) }
+
+    val all = stats.orEmpty()
+    val q = query.trim()
+    // 검색어가 있으면 종류와 상관없이 모든 장소에서 찾는다
+    val shown = if (q.isNotEmpty()) {
+        all.filter { it.place.name.contains(q, ignoreCase = true) || (addr[it.place.id] ?: "").contains(q, ignoreCase = true) }
+    } else when (filter) {
+        PlaceFilter.SPECIAL -> all.filter { it.kind == Repo.PlaceKind.SPECIAL }
+        PlaceFilter.FREQUENT -> all.filter { it.kind != Repo.PlaceKind.SPECIAL }
+        PlaceFilter.ALL -> all
+    }
+    val pins = shown.mapIndexed { i, s ->
+        MapPin(s.place.id, s.place.lat, s.place.lng, s.place.name, "${i + 1}", placeColor(s.place.id).toArgb())
     }
 
     Column(modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 20.dp)) {
             Text("장소", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 20.dp))
-            Text("10분 이상 머문 곳이 자동으로 모여요. 목록을 누르면 지도에서 그 장소를 보여 줘요.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it.take(30) },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("이름이나 주소로 검색 (예: 태안, 카페)") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "검색어 지우기") }
+                },
+            )
+            if (q.isEmpty()) {
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PlaceFilter.entries.forEach { f ->
+                        val count = when (f) {
+                            PlaceFilter.SPECIAL -> all.count { it.kind == Repo.PlaceKind.SPECIAL }
+                            PlaceFilter.FREQUENT -> all.count { it.kind != Repo.PlaceKind.SPECIAL }
+                            PlaceFilter.ALL -> all.size
+                        }
+                        FilterChip(selected = filter == f, onClick = { filter = f; focus = null }, label = { Text("${f.label} $count") })
+                    }
+                }
+                Text(
+                    when (filter) {
+                        PlaceFilter.SPECIAL -> "집·회사가 아니고 3일 이하로 들른 곳이에요. 여행지나 처음 가 본 가게를 찾기 좋아요."
+                        PlaceFilter.FREQUENT -> "집, 회사, 그리고 4일 이상 다닌 곳이에요."
+                        PlaceFilter.ALL -> "최근에 간 곳부터 보여요."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+            } else {
+                Text("모든 장소에서 \"$q\" 검색 결과 ${shown.size}곳", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 10.dp))
+            }
         }
         if (pins.isNotEmpty()) {
-            PlaceMap(pins, emptyList(), focus, Modifier.fillMaxWidth().height(260.dp))
+            PlaceMap(pins, emptyList(), focus, Modifier.fillMaxWidth().height(240.dp))
         }
         LazyColumn(Modifier.weight(1f).padding(horizontal = 20.dp)) {
-            if (places.isEmpty()) item { Hint("아직 저장된 장소가 없어요.") }
-            itemsIndexed(places, key = { _, p -> p.id }) { i, p ->
-                Row(
+            when {
+                stats == null -> item { Hint("기록 전체에서 장소를 정리하는 중…") }
+                shown.isEmpty() && q.isNotEmpty() -> item { Hint("\"$q\"에 맞는 장소가 없어요. 주소가 아직 안 불러와졌다면 잠시 뒤 다시 찾아보세요.") }
+                shown.isEmpty() -> item { Hint("아직 이 분류에 들어가는 장소가 없어요.") }
+            }
+            itemsIndexed(shown, key = { _, s -> s.place.id }) { i, s ->
+                val p = s.place
+                val open = expanded == p.id
+                Column(
                     Modifier.fillMaxWidth()
-                        .clickable { focus = pins.firstOrNull { it.id == p.id } }
+                        .clickable {
+                            focus = pins.firstOrNull { it.id == p.id }
+                            expanded = if (open) null else p.id
+                        }
                         .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    NumberDot("${i + 1}", placeColor(p.id))
-                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                        Text(p.name, fontWeight = FontWeight.SemiBold)
-                        val a = addr[p.id]
-                        Text(
-                            when {
-                                a == null -> "주소 찾는 중…"
-                                a.isEmpty() -> "주소를 찾지 못했어요"
-                                else -> a
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text("%.4f, %.4f".format(p.lat, p.lng), style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        NumberDot("${i + 1}", placeColor(p.id))
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(p.name, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.width(6.dp))
+                                KindBadge(s.kind)
+                            }
+                            val a = addr[p.id]
+                            Text(
+                                when {
+                                    a == null -> "주소 찾는 중…"
+                                    a.isEmpty() -> "주소를 찾지 못했어요"
+                                    else -> a
+                                },
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+                            )
+                            val far = s.fromHomeKm?.takeIf { s.kind != Repo.PlaceKind.HOME }?.let {
+                                if (it < 1) " · 집 근처" else " · 집에서 %.0fkm".format(it)
+                            } ?: ""
+                            val last = Instant.ofEpochMilli(s.lastVisit).atZone(ZoneId.systemDefault()).toLocalDate()
+                            Text("${s.days.size}일 방문 · 마지막 ${shortDate(last)}$far",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    TextButton(onClick = { editing = p }) { Text("이름") }
-                    TextButton(onClick = { openInMaps(context, p.lat, p.lng, p.name) }) { Text("지도앱") }
+                    if (open) {
+                        Column(Modifier.padding(start = 34.dp, top = 8.dp)) {
+                            Text("방문한 날 (누르면 그날 동선으로 이동)", style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                s.days.take(14).forEach { day ->
+                                    AssistChip(onClick = { onOpenDate(day) }, label = { Text(shortDate(day)) })
+                                }
+                            }
+                            if (s.days.size > 14) {
+                                Text("외 ${s.days.size - 14}일", style = MaterialTheme.typography.labelSmall)
+                            }
+                            Text("머문 시간 합계 ${dur(s.totalMs)} · %.4f, %.4f".format(p.lat, p.lng),
+                                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp))
+                            Row {
+                                TextButton(onClick = { editing = p }) { Text("이름 바꾸기") }
+                                TextButton(onClick = { openInMaps(context, p.lat, p.lng, p.name) }) { Text("지도 앱으로 열기") }
+                            }
+                        }
+                    }
                 }
                 HorizontalDivider()
             }

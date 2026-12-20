@@ -19,6 +19,9 @@ interface TrackDao {
     @Query("SELECT MAX(time) FROM location_points")
     suspend fun lastPointTime(): Long?
 
+    @Query("SELECT MIN(time) FROM location_points")
+    suspend fun firstPointTime(): Long?
+
     // 앱 사용
     @Insert suspend fun insertSessions(s: List<AppSession>)
 
